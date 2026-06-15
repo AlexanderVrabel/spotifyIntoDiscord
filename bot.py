@@ -2,20 +2,42 @@ import discord
 from discord.ext import commands
 import asyncio
 import os
-from dotenv import load_dotenv  # Import load_dotenv
-
-intents = discord.Intents.default()
-intents.message_content = True
-bot = commands.Bot(command_prefix="!", intents=intents)
+from dotenv import load_dotenv
 
 load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
-PIPE_PATH = os.getenv("PIPE_PATH", "/opt/spotify-bot/spotify_pipe") # Includes a fallback de
+PIPE_PATH = os.getenv("PIPE_PATH", "/opt/spotify-bot/spotify_pipe")
+
+intents = discord.Intents.default()
+intents.message_content = True
+intents.voice_states = True  # CRITICAL: This must be True to detect user movement
+bot = commands.Bot(command_prefix="!", intents=intents)
+
 
 @bot.event
 async def on_ready():
     print(f"Bot is online as {bot.user}")
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    """
+    Triggers automatically when someone leaves or joins a voice channel.
+    Checks if the bot is left alone in its channel.
+    """
+    # Find the bot's current voice client for this server (guild)
+    vc = member.guild.voice_client
+
+    if vc and vc.channel:
+        # Check if the channel the bot is in now has only 1 member (which would be the bot itself)
+        # We filter out other bots just in case, counting only human members
+        human_members = [m for m in vc.channel.members if not m.bot]
+
+        if len(human_members) == 0:
+            print(f"No humans left in {vc.channel.name}. Disconnecting...")
+            await vc.disconnect()
+
 
 @bot.command()
 async def join(ctx):
@@ -25,20 +47,18 @@ async def join(ctx):
     else:
         await ctx.send("You need to be in a voice channel first!")
 
-        await asyncio.sleep(2)
+
 @bot.command()
 async def play(ctx):
     vc = ctx.voice_client
     if not vc:
         return await ctx.send("Use !join first!")
-    
+
     if vc.is_playing():
         return await ctx.send("Already playing!")
 
     await ctx.send("🔊 Connecting to Spotify audio stream...")
 
-    # We add '-reconnect' and specify raw s16le parameters BEFORE the input (-i) 
-    # to force FFmpeg to wait patiently for librespot's stream data.
     ffmpeg_options = {
         'before_options': '-f s16le -ar 44100 -ac 2',
         'options': '-loglevel warning'
@@ -47,22 +67,17 @@ async def play(ctx):
     while vc.is_connected():
         if not vc.is_playing():
             try:
-                # Open the stream source
                 audio_source = discord.FFmpegPCMAudio(PIPE_PATH, **ffmpeg_options)
-                
-                # We wrap it in a volume transformer just to add a small buffer layer
                 transformed_source = discord.PCMVolumeTransformer(audio_source, volume=1.0)
-                
                 vc.play(transformed_source)
                 print("Successfully hooked into the audio pipe.")
             except discord.ClientException:
-                # Suppress the spam if discord player is busy or resetting
                 pass
             except Exception as e:
                 print(f"Pipeline sync error: {e}")
-                
-        # Increased sleep interval so it doesn't aggressive-hammer your CPU/logs
+
         await asyncio.sleep(3)
+
 
 @bot.command()
 async def stop(ctx):
@@ -71,4 +86,8 @@ async def stop(ctx):
         await vc.disconnect()
         await ctx.send("Disconnected.")
 
-bot.run(TOKEN)
+
+if TOKEN:
+    bot.run(TOKEN)
+else:
+    print("Error: DISCORD_TOKEN not found in environment variables or .env file.")
