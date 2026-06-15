@@ -2,12 +2,16 @@ import discord
 from discord.ext import commands
 import asyncio
 import os
+from dotenv import load_dotenv  # Import load_dotenv
 
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-PIPE_PATH = "/opt/spotify-bot/spotify_pipe"
+load_dotenv()
+
+TOKEN = os.getenv("DISCORD_TOKEN")
+PIPE_PATH = os.getenv("PIPE_PATH", "/opt/spotify-bot/spotify_pipe") # Includes a fallback de
 
 @bot.event
 async def on_ready():
@@ -67,4 +71,4 @@ async def stop(ctx):
         await vc.disconnect()
         await ctx.send("Disconnected.")
 
-bot.run("")
+bot.run(TOKEN)
