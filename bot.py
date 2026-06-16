@@ -59,10 +59,10 @@ async def setup(ctx):
     ).stdout
 
     # 4. Use Regex to find the Spotify OAuth link inside the logs
-    match = re.search(r"https://accounts\.spotify\.com/[^\s]+", log_output)
+    matches = re.findall(r"https://accounts\.spotify\.com/[^\s]+", log_output)
 
-    if match:
-        oauth_url = match.group(0)
+    if matches:
+        oauth_url = matches[-1]
 
         # 5. Send the instructions directly to the user
         instructions = (
@@ -134,8 +134,6 @@ async def play(ctx):
     if not vc:
         return await ctx.send("Use !join first!")
 
-    if vc.is_playing():
-        return await ctx.send("I'm already playing something! Use !stop first.")
 
     discord_id = str(ctx.author.id)
     user_pipe = f"/opt/spotify-bot/pipes/{discord_id}_pipe"
