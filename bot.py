@@ -40,48 +40,60 @@ async def on_voice_state_update(member, before, after):
 # --- NEW CREDENTIAL & SYSTEMD MANAGEMENT COMMANDS ---
 
 @bot.command()
-async def setup(ctx, spotify_username: str, device_password: str):
-    """Saves credentials and creates a Librespot service. MUST BE DONE IN DM."""
+async def setup(ctx):
+    user_id = str(ctx.author.id)
+    await ctx.send("⏳ **Spinning up your private server speaker...**")
 
-    # 1. Security Check: Enforce DMs to protect passwords
-    if not isinstance(ctx.channel, discord.DMChannel):
-        try:
-            await ctx.message.delete()
-        except discord.Forbidden:
-            pass  # Bot lacks permission to delete messages in that channel
-        return await ctx.send(
-            "🚨 **SECURITY ALERT:** You must send this command to me in a **Direct Message (DM)** to protect your password. Your public message was deleted if I had permissions.")
+    # 1. Start/Restart this specific user's systemd speaker service
+    subprocess.run(["sudo", "systemctl", "restart", f"librespot@{user_id}"])
+    subprocess.run(["sudo", "systemctl", "enable", f"librespot@{user_id}"])
 
-    discord_id = str(ctx.author.id)
-    env_file_path = os.path.join(ENV_DIR, f"{discord_id}.env")
+    # 2. Give Librespot 2 seconds to talk to Spotify and generate the unique link
+    await asyncio.sleep(2)
 
-    # 2. Write the credentials to the .env file
-    env_content = f'SPOTIFY_USER="{spotify_username}"\nSPOTIFY_PASS="{device_password}"\n'
+    # 3. Read the logs directly (no sudo required now!)
+    log_output = subprocess.run(
+        ["journalctl", "-u", f"librespot@{user_id}", "-n", "20", "--no-pager"],
+        capture_output=True, text=True
+    ).stdout
 
-    try:
-        # Note: The bot needs permission to write to this directory!
-        with open(env_file_path, "w") as f:
-            f.write(env_content)
-    except PermissionError:
-        return await ctx.send("❌ Server Error: The bot lacks file permissions to save your credentials.")
+    # 4. Use Regex to find the Spotify OAuth link inside the logs
+    match = re.search(r"https://accounts\.spotify\.com/[^\s]+", log_output)
 
-    # 3. Enable and Start the systemd service
-    try:
-        service_name = f"librespot@{discord_id}"
+    if match:
+        oauth_url = match.group(0)
 
-        # Enable it so it starts on server reboot
-        subprocess.run(["sudo", "systemctl", "enable", service_name], check=True, capture_output=True)
-        # Start the service right now
-        subprocess.run(["sudo", "systemctl", "restart", service_name], check=True, capture_output=True)
-
+        # 5. Send the instructions directly to the user
+        instructions = (
+            f"🔗 **Step 1:** Click this link to log in and authorize your account:\n<{oauth_url}>\n\n"
+            f"❌ **Step 2:** After you click 'Agree', your browser will show a broken page saying **'Unable to connect'** or **'Firefox can’t connect to the server'**.\n"
+            f"**THIS IS NORMAL!** \n\n"
+            f"📋 **Step 3:** Look at your browser's top address bar, **copy the entire broken URL** (it starts with `http://127.0.0.1:5588...`), and reply to me here like this:\n"
+            f"`!auth <paste_your_broken_url>`"
+        )
+        await ctx.send(instructions)
+    else:
         await ctx.send(
-            f"✅ **Success!** Your personal speaker is now online.\nLook for **Server Speaker ({discord_id})** in your Spotify app.")
-
-    except subprocess.CalledProcessError as e:
-        print(f"Systemd Error: {e.stderr}")
-        await ctx.send("❌ Failed to start the speaker service. Check server logs.")
+            "❌ Hrm, I couldn't extract the authorization link. Ask the server owner to check the system logs.")
 
 
+@bot.command()
+async def auth(ctx, url: str):
+    # Safety check: Make sure they actually gave us the redirect URL
+    if "127.0.0.1:5588" not in url and "localhost:5588" not in url:
+        await ctx.send(
+            "❌ That doesn't look like the correct redirect link. Make sure you copy the URL from the broken page's address bar!")
+        return
+
+    await ctx.send("🔄 **Forwarding authentication token to your speaker instance...**")
+
+    # Normalize the link to ensure it targets the server's internal localhost
+    local_url = url.replace("localhost", "127.0.0.1")
+
+    # Use curl locally on the server to feed the token directly into the waiting Librespot instance
+    result = subprocess.run(["curl", "-s", local_url], capture_output=True, text=True)
+
+    await ctx.send("🎉 **Success! Your speaker is authenticated.** Check your Spotify app's 'Devices' menu—your server speaker will appear shortly!")
 @bot.command()
 async def speaker_on(ctx):
     """Turns the user's personal speaker on."""
