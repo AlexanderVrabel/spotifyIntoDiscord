@@ -128,12 +128,18 @@ async def join(ctx):
         await ctx.send("You need to be in a voice channel first!")
 
 
+# Initialize these state collections at the top of your script (under your imports)
+if not hasattr(bot, "active_pipes"):
+    bot.active_pipes = {}  # Tracks guild_id -> current user's pipe path
+if not hasattr(bot, "active_loops"):
+    bot.active_loops = set()  # Tracks which guilds have a running stream loop
+
+
 @bot.command()
 async def play(ctx):
     vc = ctx.voice_client
     if not vc:
         return await ctx.send("Use !join first!")
-
 
     discord_id = str(ctx.author.id)
     user_pipe = f"/opt/spotify-bot/pipes/{discord_id}_pipe"
@@ -142,29 +148,51 @@ async def play(ctx):
     if not os.path.exists(user_pipe):
         return await ctx.send("❌ I can't find your audio pipe! Have you run `!setup` or `!speaker_on`?")
 
-    await ctx.send("🔊 Hooking into your personal Spotify stream...")
+    guild_id = ctx.guild.id
 
-    ffmpeg_options = {
-        'before_options': '-f s16le -ar 44100 -ac 2',
-        'options': '-loglevel warning'
-    }
+    # 1. Dynamically update the target pipe for this server
+    bot.active_pipes[guild_id] = user_pipe
 
-    # Start the persistent monitoring loop
-    while vc.is_connected():
-        if not vc.is_playing():
-            try:
-                # FIXED: Now strictly uses their personal pipe
-                audio_source = discord.FFmpegPCMAudio(user_pipe, **ffmpeg_options)
-                transformed_source = discord.PCMVolumeTransformer(audio_source, volume=1.0)
-                vc.play(transformed_source)
-                print(f"Successfully hooked into {discord_id}'s audio pipe.")
-            except discord.ClientException:
-                pass # Already playing, ignore
-            except Exception as e:
-                print(f"Pipeline sync error: {e}")
+    # 2. If someone else is already playing, stop them!
+    # This sets vc.is_playing() to False and forces the single loop to swap targets.
+    if vc.is_playing():
+        await ctx.send(f"🔄 Swapping stream to {ctx.author.display_name}'s Spotify...")
+        vc.stop()
+        return
 
-        # Wait 3 seconds before checking if the stream dropped again
-        await asyncio.sleep(3)
+        # 3. If NO loop is running for this server, spin up exactly ONE persistent manager
+    if guild_id not in bot.active_loops:
+        bot.active_loops.add(guild_id)
+        await ctx.send(f"🔊 Hooking into {ctx.author.display_name}'s Spotify stream...")
+
+        ffmpeg_options = {
+            'before_options': '-f s16le -ar 44100 -ac 2',
+            'options': '-loglevel warning'
+        }
+
+        try:
+            while vc.is_connected():
+                if not vc.is_playing():
+                    # ALWAYS fetch the latest pipe assigned to this server
+                    current_pipe = bot.active_pipes.get(guild_id)
+
+                    if current_pipe and os.path.exists(current_pipe):
+                        try:
+                            audio_source = discord.FFmpegPCMAudio(current_pipe, **ffmpeg_options)
+                            transformed_source = discord.PCMVolumeTransformer(audio_source, volume=1.0)
+                            vc.play(transformed_source)
+                            print(f"Successfully connected voice client to current target pipe: {current_pipe}")
+                        except discord.ClientException:
+                            pass  # Catch-all if it tried to double-play during a microsecond window
+                        except Exception as e:
+                            print(f"Pipeline sync error: {e}")
+
+                # Dropped to 1 second so the response time on user pipe swaps feels snappy
+                await asyncio.sleep(1)
+        finally:
+            # Clean up tracking when the bot leaves or is disconnected
+            bot.active_loops.discard(guild_id)
+            bot.active_pipes.pop(guild_id, None)
 @bot.command()
 async def stop(ctx):
     vc = ctx.voice_client
